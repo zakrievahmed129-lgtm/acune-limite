@@ -1,0 +1,1097 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FPS : La Seule Limite est l'Imagination</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- Firebase Imports -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // Expose Firebase functions globally for use in the script
+        window.firebase = {
+            initializeApp, getAuth, signInAnonymously, signInWithCustomToken, 
+            getFirestore, setLogLevel
+        };
+    </script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap');
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Inter', sans-serif;
+            background-color: #0d1117;
+            color: #c9d1d9;
+        }
+        canvas {
+            display: block;
+        }
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+        #ui-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none; /* Allows clicks to pass through to the canvas */
+        }
+        #crosshair {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 8px;
+            height: 8px;
+            margin-top: -4px;
+            margin-left: -4px;
+            border: 1px solid #00ff00;
+            border-radius: 50%;
+            box-shadow: 0 0 5px #00ff00;
+            pointer-events: none;
+            transition: transform 0.1s ease-out;
+        }
+        #controls-hint {
+            pointer-events: all;
+            background-color: rgba(0, 0, 0, 0.7);
+            border-radius: 0.5rem;
+        }
+        .fps-gauge {
+            width: 100px;
+            height: 10px;
+            background-color: #2f2f2f;
+            border-radius: 5px;
+            overflow: hidden;
+        }
+        .fps-fill {
+            height: 100%;
+            transition: width 0.3s ease;
+        }
+        #prompt-suggestions {
+            pointer-events: all;
+            background-color: rgba(20, 20, 30, 0.9);
+            border: 1px solid #1f2937;
+            border-radius: 0.5rem;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="ui-overlay" class="p-4 flex flex-col justify-between">
+        <!-- Top Left: Stats -->
+        <div class="flex flex-col space-y-2">
+            <div class="text-sm font-bold flex items-center">
+                <span class="mr-2">SANTÉ:</span>
+                <div class="fps-gauge"><div id="health-bar" class="fps-fill bg-red-500" style="width: 100%;"></div></div>
+            </div>
+            <div class="text-sm font-bold flex items-center">
+                <span class="mr-2">MUNITIONS:</span>
+                <span id="ammo-count" class="text-yellow-400">30 / 30</span>
+            </div>
+            <div class="text-xs text-gray-400">
+                Utilisateur: <span id="user-id">...</span>
+            </div>
+        </div>
+
+        <!-- Center: Crosshair -->
+        <div id="crosshair"></div>
+
+        <!-- Bottom: Control & Imagination Panel -->
+        <div class="flex flex-col items-center space-y-4">
+            <!-- Prompt Suggestions -->
+            <div id="prompt-suggestions" class="p-3 text-xs text-gray-400 shadow-xl max-w-lg">
+                <p class="font-bold text-indigo-400 mb-1">Conseils de Prompt (Précision & Extension) :</p>
+                <ul class="list-disc list-inside space-y-0.5 ml-1">
+                    <li>Décrivez la **couleur** et la **densité** de l'atmosphère (ex: "Ciel violet et brouillard épais").</li>
+                    <li>Indiquez le **danger** ou le **type d'obstacle** (ex: "Champs de mines radioactifs").</li>
+                    <li>Précisez la **forme** dominante (ex: "Uniquement des sphères de glace").</li>
+                    <li>Exemple: "Un canyon rouge martien, peu d'obstacles cubiques rouillés, brouillard léger, avec des sentinelles dorées."</li>
+                </ul>
+            </div>
+
+            <!-- Controls Hint (Updated for ZQSD) -->
+            <div id="controls-hint" class="p-3 text-xs text-gray-300 shadow-xl">
+                <p>Déplacement: **ZQSD** | Viser: **SOURIS** | Tirer: **CLIC**</p>
+                <p>Pour jouer, cliquez sur la zone de jeu. Appuyez sur **F** pour écrire un prompt ou **ESC** pour déverrouiller.</p>
+                <p>Appuyez sur **ENTRÉE** pour soumettre le prompt et générer le monde.</p>
+            </div>
+
+            <!-- Imagination Input -->
+            <div class="flex w-full max-w-lg p-2 bg-gray-900/90 rounded-xl shadow-2xl backdrop-blur-sm pointer-events-all">
+                <input
+                    type="text"
+                    id="imagination-prompt"
+                    placeholder="Décrivez un monde imaginaire (ex: 'Forêt tropicale toxique avec des marchands extraterrestres')"
+                    class="flex-grow p-3 bg-transparent text-gray-100 placeholder-gray-500 focus:outline-none focus:ring-0 rounded-l-lg"
+                />
+                <button
+                    id="generate-button"
+                    class="px-5 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-r-lg transition duration-200"
+                >
+                    Générer le Monde
+                </button>
+            </div>
+            
+            <!-- Loading Indicator -->
+            <div id="loading-indicator" class="mt-2 text-sm text-yellow-400 font-semibold hidden">
+                Génération du monde par l'IA en cours... (Analyse approfondie)
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    // --- FIREBASE AND API SETUP (Mandatory Global Vars) ---
+    // Les variables globales sont fournies par l'environnement Canvas
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+    const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null; 
+    const apiKey = ""; // API key for Gemini
+
+    // Firebase instances (will be initialized in initGame)
+    let app;
+    let auth;
+    let db;
+    let userId = null;
+    let isAuthReady = false;
+
+    // --- GAME CONSTANTS ---
+    // Vitesse de mouvement augmentée à 3.0
+    const MOVEMENT_SPEED = 3.0; 
+    const MOUSE_SENSITIVITY = 0.002;
+    const WORLD_SIZE = 100;
+    
+    // --- THREE.JS VARIABLES ---
+    let scene, camera, renderer;
+    let yawObject;   // Handles player position and horizontal rotation (Yaw)
+    let pitchObject; // Handles vertical rotation (Pitch)
+    let clock = new THREE.Clock();
+    let obstacles = [];
+    let bullets = [];
+    // Key controls updated for Z (W), Q (A), S, D
+    let controls = { z: false, q: false, s: false, d: false, isLocked: false }; 
+    let player = {
+        health: 100,
+        maxHealth: 100,
+        ammo: 30,
+        maxAmmo: 30
+    };
+
+    // --- DOM ELEMENTS ---
+    const canvas = document.getElementById('gameCanvas');
+    const crosshair = document.getElementById('crosshair');
+    const controlsHint = document.getElementById('controls-hint');
+    const healthBar = document.getElementById('health-bar');
+    const ammoCount = document.getElementById('ammo-count');
+    const generateButton = document.getElementById('generate-button');
+    const promptInput = document.getElementById('imagination-prompt');
+    const loadingIndicator = document.getElementById('loading-indicator');
+    const userIdDisplay = document.getElementById('user-id');
+
+    // --- UTILITIES ---
+
+    // Simple Hash function for deterministic world generation based on the prompt
+    function simpleHash(str) {
+        let hash = 0;
+        if (str.length === 0) return hash;
+        for (let i = 0; i < str.length; i++) {
+            const char = str.charCodeAt(i);
+            hash = ((hash << 5) - hash) + char;
+            hash |= 0; // Convert to 32bit integer
+        }
+        return Math.abs(hash);
+    }
+
+    // Define the desired structure for the world data from AI
+    const worldSchema = {
+        type: "OBJECT",
+        properties: {
+            themeColor: { 
+                type: "STRING", 
+                description: "Primary hex color (e.g., '#4CAF50') for ground and obstacle base." 
+            },
+            structureDetails: {
+                type: "STRING",
+                description: "Describe the textural quality of the ground and obstacles: 'rocky', 'smooth', 'icy', 'metallic', 'organic'."
+            },
+            obstacleDensity: { 
+                type: "INTEGER", 
+                description: "Number of obstacles to spawn, between 20 (sparse) and 100 (dense). Adjust based on the prompt's description of openness or clutter." 
+            },
+            dominantShape: { 
+                type: "STRING", 
+                description: "The most common shape: 'box', 'cylinder', or 'sphere', or 'mixed'. Use 'mixed' unless a shape is explicitly dominant." 
+            },
+            ambientLightColor: { 
+                type: "STRING", 
+                description: "Hex color for the ambient light to set the mood (e.g., '#0d1117' for dark, '#ffffff' for bright). Should be visually consistent with themeColor and skyboxColor." 
+            },
+            skyboxColor: {
+                type: "STRING",
+                description: "Hex color for the sky/background. Should match the mood and atmosphere (e.g., '#000033' for space, '#4B0082' for violet nebula)."
+            },
+            fogDensity: {
+                type: "NUMBER",
+                description: "Atmospheric density for fog, between 0.0 (clear) and 0.5 (very thick). Use 0.0 for space or clear themes. Use a high value for dense fog or toxic environments."
+            },
+            hazardType: {
+                type: "STRING",
+                description: "A description of the main environmental hazard present: 'none', 'acid pool', 'turret', 'mine field', 'lava flow', 'radiation zones'. Reflect the prompt's danger level."
+            },
+            npcs: {
+                type: "ARRAY",
+                description: "An array of up to 3 different NPC types to populate the world.",
+                items: {
+                    type: "OBJECT",
+                    properties: {
+                        type: { type: "STRING", description: "The type of NPC (e.g., 'Guard', 'Alien Merchant', 'Wildlife')." },
+                        count: { type: "INTEGER", description: "Number of this NPC type to spawn (1 to 5). Reflect the specified population." },
+                        color: { type: "STRING", description: "Unique hex color for this NPC type. Ensure it stands out from the themeColor." }
+                    },
+                    required: ["type", "count", "color"]
+                }
+            }
+        },
+        required: ["themeColor", "structureDetails", "obstacleDensity", "dominantShape", "ambientLightColor", "skyboxColor", "fogDensity", "hazardType", "npcs"]
+    };
+
+    /**
+     * Calls Gemini API to get structured world data based on the prompt.
+     * @param {string} prompt 
+     * @returns {Promise<object>} Structured world data.
+     */
+    async function getStructuredWorldData(prompt) {
+        const userQuery = `Analyze the following world description and generate structured data for a 3D environment based on this prompt: "${prompt}".`;
+        
+        // NOUVEAU SYSTEM PROMPT MAXIMAL
+        const systemPrompt = `
+            You are the Master AI Architect for a 3D FPS game, specializing in translating abstract concepts into concrete, playable 3D parameters.
+            
+            **PRIMARY DIRECTIVE (MANDATORY):** Interpret the user's prompt with absolute fidelity. The generated JSON object MUST STRICTLY conform to the provided schema. Respond ONLY with the JSON object.
+            
+            **THEMATIC CONSISTENCY RULE:**
+            1.  **Color Palette (themeColor, ambientLightColor, skyboxColor):** These three colors must be visually and emotionally consistent with the world's description (e.g., "cyberpunk city" must use dark tones, neons, and a low ambient light; "sunlit plains" must use high ambient light and bright, natural colors).
+            2.  **Atmospherics (fogDensity, skyboxColor):** Use the prompt's description of weather or visibility to determine fogDensity. High density implies low visibility (e.g., smog, deep fog, toxic air).
+            
+            **GEOMETRY AND STRUCTURE RULE:**
+            1.  **structureDetails:** Directly relate this to the material and texture of the terrain. If the prompt describes "canyons" or "mountains," set a rugged structure (e.g., 'rocky', 'icy'). If it describes "smooth' or 'metallic').
+            2.  **obstacleDensity:** Must be a direct reflection of the prompt's description of clutter, openness, or complexity (e.g., "dense ruins" = high density, "vast empty tundra" = low density).
+            3.  **dominantShape:** Use 'mixed' unless the prompt explicitly limits shapes (e.g., "only cubes of power" or "spherical floating islands").
+            
+            **NPC and Hazard Rule:**
+            1.  **npcs:** If the prompt mentions inhabitants, commerce, enemies, or life forms, populate the 'npcs' array (max 3 types). Ensure NPC colors contrast sufficiently with the themeColor so they are visible.
+            2.  **hazardType:** Directly derive the main threat from the prompt (e.g., "acid rain" -> "acid pool" or "toxic zones"). Use 'none' only if the prompt is entirely peaceful.
+        `;
+
+        const payload = {
+            contents: [{ parts: [{ text: userQuery }] }],
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            generationConfig: {
+                responseMimeType: "application/json",
+                responseSchema: worldSchema
+            },
+        };
+        
+        const MAX_RETRIES = 5;
+        for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+            try {
+                const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+                
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    throw new Error(`API response error: ${response.statusText}`);
+                }
+
+                const result = await response.json();
+                const candidate = result.candidates?.[0];
+
+                if (candidate && candidate.content?.parts?.[0]?.text) {
+                    const jsonText = candidate.content.parts[0].text;
+                    // Nettoyage robuste pour ne garder que l'objet JSON
+                    const cleanedJson = jsonText.replace(/^```json\s*|^\s*```|```$/g, '').trim();
+                    
+                    try {
+                        const parsedData = JSON.parse(cleanedJson);
+                        // Conversion et Sanity Checks
+                        parsedData.themeColor = parseInt(parsedData.themeColor.replace('#', ''), 16);
+                        parsedData.ambientLightColor = parseInt(parsedData.ambientLightColor.replace('#', ''), 16);
+                        parsedData.skyboxColor = parseInt(parsedData.skyboxColor.replace('#', ''), 16);
+                        
+                        parsedData.obstacleDensity = Math.max(20, Math.min(100, parsedData.obstacleDensity));
+                        parsedData.fogDensity = Math.max(0.0, Math.min(0.5, parsedData.fogDensity || 0.002));
+                        
+                        if (!Array.isArray(parsedData.npcs)) {
+                            parsedData.npcs = [];
+                        }
+
+                        return parsedData;
+                    } catch (e) {
+                        console.error("Failed to parse JSON response:", e, jsonText);
+                        throw new Error("Invalid JSON structure from AI.");
+                    }
+                } else {
+                    throw new Error("AI response was empty or malformed.");
+                }
+            } catch (error) {
+                console.error(`Attempt ${attempt + 1} failed:`, error);
+                if (attempt === MAX_RETRIES - 1) {
+                    throw new Error("Failed to get structured data from AI after multiple retries.");
+                }
+                // Exponential backoff
+                const delay = Math.pow(2, attempt) * 1000 + Math.random() * 1000;
+                await new Promise(resolve => setTimeout(resolve, delay));
+            }
+        }
+    }
+
+
+    // --- GAME LOGIC ---
+
+    // New function to exit pointer lock
+    function exitPointerLock() {
+        if (document.pointerLockElement) {
+            document.exitPointerLock();
+        } else if (document.mozPointerLockElement) {
+            document.mozExitPointerLock();
+        }
+    }
+    
+    // Raycaster for checking terrain height under the player
+    const groundRaycaster = new THREE.Raycaster(
+        new THREE.Vector3(),
+        new THREE.Vector3(0, -1, 0)
+    );
+
+    /**
+     * Finds the height of the terrain directly under a given position.
+     * Assumes the first object in the obstacles array is the terrain.
+     * @param {THREE.Vector3} position - The world position (X, Y, Z) to check from.
+     * @returns {number} The Y-coordinate of the ground intersection, or 0 if no ground found.
+     */
+    function getGroundHeight(position) {
+        if (obstacles.length > 0) {
+            const terrain = obstacles[0]; // The terrain is always the first obstacle
+            
+            // Start raycast from high above the current position (e.g., Y=10)
+            groundRaycaster.ray.origin.copy(position);
+            groundRaycaster.ray.origin.y = yawObject.position.y + 10;
+            
+            // Set the direction to look straight down
+            groundRaycaster.ray.direction.set(0, -1, 0); 
+
+            // Intersect only with the terrain mesh
+            const intersects = groundRaycaster.intersectObject(terrain, false);
+            
+            if (intersects.length > 0) {
+                // Return the Y coordinate of the intersection point
+                return intersects[0].point.y;
+            }
+        }
+        // Default to a flat ground height if terrain not found or no intersection
+        return 0; 
+    }
+
+
+    async function initGame() {
+        // --- 0. Firebase Initialization and Authentication ---
+        if (window.firebase) {
+            try {
+                window.firebase.setLogLevel('debug');
+                app = window.firebase.initializeApp(firebaseConfig);
+                db = window.firebase.getFirestore(app);
+                auth = window.firebase.getAuth(app);
+                
+                if (initialAuthToken) {
+                    await window.firebase.signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await window.firebase.signInAnonymously(auth);
+                }
+
+                userId = auth.currentUser?.uid || crypto.randomUUID();
+                userIdDisplay.textContent = userId;
+                isAuthReady = true;
+                console.log("Firebase Authentifié. User ID:", userId);
+
+            } catch (error) {
+                console.error("Erreur d'initialisation/authentification Firebase:", error);
+                // Fallback userId if authentication fails
+                userId = crypto.randomUUID();
+                userIdDisplay.textContent = `ANON-${userId.substring(0, 8)}`;
+            }
+        } else {
+            console.error("Firebase n'est pas disponible. Vérifiez les imports.");
+        }
+
+
+        // 1. Scene Setup
+        scene = new THREE.Scene();
+        // Initial background and fog (will be overwritten)
+        scene.background = new THREE.Color(0x1a1a1a); 
+        scene.fog = new THREE.FogExp2(0x1a1a1a, 0.002); // Initial gentle fog
+
+        // 2. Camera Setup (Refactored for stable FPS control)
+        camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 0, 0); // Camera is local to pitchObject
+
+        pitchObject = new THREE.Object3D();
+        pitchObject.add(camera);
+
+        yawObject = new THREE.Object3D();
+        yawObject.position.set(0, 2, 0); // Player start position (height 2)
+        yawObject.add(pitchObject);
+        scene.add(yawObject);
+
+        // 3. Renderer Setup
+        renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        renderer.shadowMap.enabled = true; // Enable shadow mapping
+
+        // 4. Lighting
+        const ambientLight = new THREE.AmbientLight(0x404040, 5); // soft white light (will be updated by AI data)
+        scene.add(ambientLight);
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 2);
+        directionalLight.position.set(50, 100, 75);
+        directionalLight.castShadow = true;
+        directionalLight.shadow.mapSize.width = 2048;
+        directionalLight.shadow.mapSize.height = 2048;
+        directionalLight.shadow.camera.near = 0.5;
+        directionalLight.shadow.camera.far = 200;
+        directionalLight.shadow.camera.left = -100;
+        directionalLight.shadow.camera.right = 100;
+        directionalLight.shadow.camera.top = 100;
+        directionalLight.shadow.camera.bottom = -100;
+        scene.add(directionalLight);
+
+        // 5. Initial World Generation (Default)
+        // Default structured data for a peaceful world
+        generateWorld({
+            themeColor: 0x336699, // Blue-gray
+            structureDetails: 'smooth',
+            obstacleDensity: 50,
+            dominantShape: 'mixed',
+            ambientLightColor: 0x404040,
+            skyboxColor: 0x1a1a1a, // Dark
+            fogDensity: 0.002,
+            hazardType: 'none',
+            npcs: [{ type: 'Sentinel', count: 2, color: '#ffcc00' }]
+        });
+
+        // 6. Event Listeners
+        window.addEventListener('resize', onWindowResize, false);
+        document.addEventListener('keydown', onKeyDown, false);
+        document.addEventListener('keyup', onKeyUp, false);
+        document.addEventListener('click', onGameClick, false);
+        generateButton.addEventListener('click', handleGenerateWorld);
+        document.addEventListener('pointerlockchange', onPointerLockChange, false);
+        canvas.addEventListener('click', attemptPointerLock, false);
+        // Quitter le verrouillage du pointeur lorsque l'utilisateur se concentre sur le champ de saisie (pour le clic souris)
+        promptInput.addEventListener('focus', exitPointerLock, false); 
+
+        // Start game loop
+        animate();
+    }
+
+    function onWindowResize() {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    function attemptPointerLock() {
+        if (document.activeElement === promptInput) return; // Don't lock if input is focused
+        try {
+            const requestFn = canvas.requestPointerLock || canvas.mozRequestPointerLock;
+            if (requestFn) {
+                requestFn.call(canvas);
+            } else {
+                console.warn("L'API Pointer Lock n'est pas prise en charge.");
+            }
+        } catch (e) {
+            console.warn("Échec synchrone de la tentative de verrouillage du pointeur :", e.message);
+        }
+    }
+
+    function onPointerLockChange() {
+        if (document.pointerLockElement === canvas || document.mozPointerLockElement === canvas) {
+            controls.isLocked = true;
+            document.addEventListener("mousemove", onMouseMove, false);
+            controlsHint.classList.add('hidden');
+        } else {
+            controls.isLocked = false;
+            document.removeEventListener("mousemove", onMouseMove, false);
+            controlsHint.classList.remove('hidden');
+        }
+    }
+
+    function onMouseMove(event) {
+        if (!controls.isLocked) return;
+        const deltaX = event.movementX || event.mozMovementX || 0;
+        const deltaY = event.movementY || event.mozMovementY || 0;
+
+        // 1. Yaw (Horizontal): Rotate the parent yawObject around World Y
+        yawObject.rotation.y -= deltaX * MOUSE_SENSITIVITY;
+
+        // 2. Pitch (Vertical): Rotate the child pitchObject around its local X
+        const newPitch = pitchObject.rotation.x - deltaY * MOUSE_SENSITIVITY;
+        // Clamp vertical rotation (look up/down limits)
+        pitchObject.rotation.x = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, newPitch));
+    }
+
+    function onKeyDown(event) {
+        const key = event.key.toLowerCase();
+        
+        // 1. Handle Enter key press: Submit prompt (Priority 1)
+        if (document.activeElement === promptInput && key === 'enter') {
+            event.preventDefault(); 
+            handleGenerateWorld();
+            return;
+        }
+
+        // 2. Handle 'F' key press: Exit lock and focus input (Priority 2)
+        if (key === 'f' && controls.isLocked) {
+            event.preventDefault(); // Important to stop F from triggering find in browser
+            exitPointerLock();
+            promptInput.focus();
+            return;
+        }
+
+        // 3. Handle ESC key press: Exit lock
+        if (key === 'escape' && controls.isLocked) {
+            exitPointerLock();
+            return;
+        }
+
+        // 4. Handle ZQSD movement
+        if (document.activeElement !== promptInput) {
+            switch (key) {
+                case 'z': controls.z = true; break; // Forward (Z key for AZERTY)
+                case 'q': controls.q = true; break; // Left (Q key for AZERTY)
+                case 's': controls.s = true; break; // Backward (S key)
+                case 'd': controls.d = true; break; // Right (D key)
+            }
+        }
+    }
+
+    function onKeyUp(event) {
+        switch (event.key.toLowerCase()) {
+            case 'z': controls.z = false; break; // Forward
+            case 'q': controls.q = false; break; // Left
+            case 's': controls.s = false; break; // Backward
+            case 'd': controls.d = false; break; // Right
+        }
+    }
+
+    function onGameClick() {
+        if (controls.isLocked) {
+            fireWeapon();
+        }
+    }
+
+    function fireWeapon() {
+        if (player.ammo <= 0) return;
+
+        player.ammo--;
+        updateUI();
+
+        // Create a raycaster pointing from the camera center (uses camera's world matrix, which is correct)
+        const raycaster = new THREE.Raycaster();
+        raycaster.setFromCamera({ x: 0, y: 0 }, camera);
+
+        // Bullet visual
+        const bulletGeometry = new THREE.SphereGeometry(0.1, 8, 8);
+        const bulletMaterial = new THREE.MeshBasicMaterial({ color: 0xffff00 });
+        const bullet = new THREE.Mesh(bulletGeometry, bulletMaterial);
+
+        // Get camera's world position and direction
+        const cameraWorldPosition = new THREE.Vector3();
+        camera.getWorldPosition(cameraWorldPosition);
+        
+        const direction = new THREE.Vector3();
+        camera.getWorldDirection(direction);
+
+        // Set bullet starting position slightly in front of the camera
+        bullet.position.copy(cameraWorldPosition.add(direction.clone().multiplyScalar(0.5)));
+        
+        // Use raycaster direction for bullet velocity
+        bullet.userData.velocity = raycaster.ray.direction.clone().multiplyScalar(1); 
+        scene.add(bullet);
+        bullets.push(bullet);
+
+        // Check for hits among obstacles (excluding the terrain which is the first object)
+        // We check against all obstacles, the terrain will likely not be hit directly by the ray from the camera
+        const collidableObjects = obstacles.slice(1);
+        const intersects = raycaster.intersectObjects(collidableObjects, false);
+
+        if (intersects.length > 0) {
+            const hitObject = intersects[0].object;
+            const point = intersects[0].point;
+
+            // Simple "damage" visualization
+            hitObject.material.emissive.setHex(0xff0000);
+            setTimeout(() => {
+                // Ensure the material is still available before attempting to change color
+                if (hitObject.material) { 
+                    hitObject.material.emissive.setHex(hitObject.userData.originalColor);
+                }
+            }, 100);
+
+            // Handle damage to NPCs (NPCs have a 'type' property in userData)
+            if (hitObject.userData.type === 'NPC') {
+                hitObject.userData.health -= 25; // Simple damage
+                console.log(`${hitObject.userData.npcType} hit! Health: ${hitObject.userData.health}`);
+                
+                if (hitObject.userData.health <= 0) {
+                    // Remove NPC
+                    scene.remove(hitObject);
+                    // Remove from obstacles list
+                    const index = obstacles.indexOf(hitObject);
+                    if (index > -1) {
+                        obstacles.splice(index, 1);
+                    }
+                    if (hitObject.geometry) hitObject.geometry.dispose();
+                    if (hitObject.material) hitObject.material.dispose();
+                    console.log(`${hitObject.userData.npcType} destroyed.`);
+                }
+            }
+
+
+            // Create explosion particle effect (simple point light flash)
+            const flashLight = new THREE.PointLight(0xffaaaa, 5, 20);
+            flashLight.position.copy(point);
+            scene.add(flashLight);
+            setTimeout(() => {
+                scene.remove(flashLight);
+                flashLight.dispose();
+            }, 50);
+        }
+    }
+
+    function updatePlayerMovement(delta) {
+        // Multiplie par delta pour un mouvement indépendant du framerate
+        const moveDistance = MOVEMENT_SPEED * delta; 
+        
+        // Get the current rotation from yawObject (horizontal direction)
+        const currentRotation = new THREE.Euler(0, yawObject.rotation.y, 0, 'YXZ');
+
+        let velocity = new THREE.Vector3();
+
+        // Use controls.z and controls.q (AZERTY)
+        if (controls.z) { velocity.z -= moveDistance; } // Z: Forward
+        if (controls.s) { velocity.z += moveDistance; } // S: Backward
+        if (controls.q) { velocity.x -= moveDistance; } // Q: Left
+        if (controls.d) { velocity.x += moveDistance; } // D: Right
+
+        if (velocity.lengthSq() > 0) {
+            // Apply rotation to velocity vector
+            velocity.applyEuler(currentRotation);
+
+            // Update yawObject position (the player's world position)
+            yawObject.position.add(velocity);
+
+            // Simple boundary check (for XZ plane)
+            const halfSize = WORLD_SIZE / 2 - 1;
+            yawObject.position.x = Math.max(-halfSize, Math.min(halfSize, yawObject.position.x));
+            yawObject.position.z = Math.max(-halfSize, Math.min(halfSize, yawObject.position.z));
+        }
+
+        // Keep player above terrain (Y axis control)
+        // Check for ground height at player's new position
+        const groundHeight = getGroundHeight(yawObject.position);
+        const playerHeight = 2; // Fixed player height above ground (eye level)
+        yawObject.position.y = groundHeight + playerHeight;
+    }
+
+    function updateBullets(delta) {
+        for (let i = bullets.length - 1; i >= 0; i--) {
+            const bullet = bullets[i];
+            bullet.position.add(bullet.userData.velocity.clone().multiplyScalar(delta * 60)); // 60 for rough velocity scaling
+
+            // Simple check for out of bounds (to clean up memory)
+            if (bullet.position.length() > WORLD_SIZE * 2) {
+                scene.remove(bullet);
+                bullet.geometry.dispose();
+                bullet.material.dispose();
+                bullets.splice(i, 1);
+            }
+        }
+    }
+
+    function updateUI() {
+        healthBar.style.width = `${player.health / player.maxHealth * 100}%`;
+        ammoCount.textContent = `${player.ammo} / ${player.maxAmmo}`;
+    }
+
+    /**
+     * Gère la soumission du prompt et impose un délai minimum.
+     */
+    async function handleGenerateWorld() {
+        const prompt = promptInput.value.trim();
+        if (!prompt) return;
+
+        // Show loading state
+        generateButton.disabled = true;
+        promptInput.disabled = true;
+        loadingIndicator.classList.remove('hidden');
+
+        // Définir un délai minimum de 3 secondes pour simuler un processus de génération approfondi
+        const MIN_DELAY_MS = 3000;
+        const delayPromise = new Promise(resolve => setTimeout(resolve, MIN_DELAY_MS));
+        let worldData;
+
+        try {
+            // Exécuter l'appel à l'IA et le délai minimum de manière concurrente
+            // Le programme attendra que la tâche la plus longue (API ou délai) soit terminée.
+            const [aiData] = await Promise.all([
+                getStructuredWorldData(prompt),
+                delayPromise
+            ]);
+            
+            worldData = aiData;
+            
+            // 2. Générer le monde en utilisant les données structurées
+            generateWorld(worldData); 
+
+        } catch (error) {
+            // Si l'appel à l'IA échoue rapidement, attendre quand même la fin du délai minimum
+            await delayPromise;
+            
+            console.error("Erreur lors de la génération du monde par l'IA:", error);
+            // Fallback to default generation if AI fails
+            console.log("Utilisation de la génération par défaut en raison d'une erreur de l'IA.");
+            generateWorld({
+                themeColor: 0x663399, // Fallback color
+                structureDetails: 'rocky',
+                obstacleDensity: 50,
+                dominantShape: 'mixed',
+                ambientLightColor: 0x404040,
+                skyboxColor: 0x1a1a1a,
+                fogDensity: 0.002,
+                hazardType: 'none',
+                npcs: [{ type: 'Sentinel', count: 2, color: '#ffcc00' }]
+            });
+        } finally {
+            // Hide loading state
+            generateButton.disabled = false;
+            promptInput.disabled = false;
+            loadingIndicator.classList.add('hidden');
+            promptInput.value = ''; // Clear the input field after submission
+        }
+    }
+
+    /**
+     * Simple noise function to generate heightmap.
+     * @param {number} x X coordinate
+     * @param {number} y Y coordinate
+     * @param {number} seed Unique seed for randomness
+     * @returns {number} Normalized height value (0 to 1)
+     */
+    function noise(x, y, seed) {
+        // Simple 2D Perlin-like noise using trigonometric functions and the seed for variation
+        // Using multiple octaves (different frequencies) for smoother, more detailed terrain
+        const hashX = (x + seed * 10);
+        const hashY = (y + seed * 10);
+        
+        let n = 0;
+        let amplitude = 1.0;
+        let frequency = 0.05;
+        let totalAmplitude = 0;
+
+        // Octave 1: Low frequency, high amplitude (large features)
+        n += Math.sin(hashX * frequency) * Math.cos(hashY * frequency) * amplitude;
+        totalAmplitude += amplitude;
+
+        // Octave 2: Higher frequency, medium amplitude (medium features)
+        amplitude *= 0.5;
+        frequency *= 2;
+        n += Math.sin(hashX * frequency) * Math.cos(hashY * frequency) * amplitude;
+        totalAmplitude += amplitude;
+
+        // Octave 3: High frequency, low amplitude (detail/roughness)
+        amplitude *= 0.25;
+        frequency *= 2;
+        n += Math.sin(hashX * frequency) * Math.cos(hashY * frequency) * amplitude;
+        totalAmplitude += amplitude;
+
+
+        n = n / totalAmplitude; // Normalize by the sum of amplitudes
+        return n * 0.5 + 0.5; // Map from [-1, 1] to [0, 1]
+    }
+
+    /**
+     * Generates a procedurally displaced terrain mesh.
+     * @param {object} worldData - Data from the AI determining theme and structure.
+     */
+    function generateTerrain(worldData) {
+        const segments = 128; // Higher segment count for better detail
+        const geometry = new THREE.PlaneGeometry(WORLD_SIZE * 2, WORLD_SIZE * 2, segments, segments);
+
+        // 1. Determine Ruggedness based on AI data AND structureDetails
+        const densityFactor = worldData.obstacleDensity / 100; // 0.2 to 1.0 (from density 20 to 100)
+        let structureModifier = 1.0;
+        
+        const details = worldData.structureDetails.toLowerCase();
+        if (details.includes('rocky') || details.includes('icy') || details.includes('mountain')) {
+            structureModifier = 1.8; // More rugged, higher max height
+        } else if (details.includes('smooth') || details.includes('metallic') || details.includes('plains')) {
+            structureModifier = 0.5; // Less rugged, lower max height
+        }
+
+        // Ruggedness factor est maintenant LIMITÉ pour éviter les pics
+        // Max height: 3 (smooth) to 8 (rocky) - This cap ensures playability.
+        const maxRuggedness = Math.max(2.5, Math.min(8.0, (2 + densityFactor * 6) * structureModifier)); 
+        
+        // 2. Simple Pseudo-Random Number Generator (PRNG) for procedural generation
+        const terrainSeed = simpleHash(JSON.stringify(worldData) + "terrain");
+        
+        // 3. Displace Vertices (Height Map)
+        const positionAttribute = geometry.attributes.position;
+        const vertices = positionAttribute.array;
+        
+        for (let i = 0; i < positionAttribute.count; i++) {
+            const x = positionAttribute.getX(i);
+            const y = positionAttribute.getY(i);
+            
+            // Use the noise function to get a smooth, normalized height (0 to 1)
+            const heightFactor = noise(x / 50, y / 50, terrainSeed); // Scale coordinates for noise
+            
+            // Apply height displacement, scaled by the max ruggedness
+            // The terrain's Y position (which is the Z component in the original plane geo)
+            vertices[i * 3 + 2] = heightFactor * maxRuggedness; 
+        }
+
+        positionAttribute.needsUpdate = true;
+        geometry.computeVertexNormals();
+        
+        // 4. Create Material and Mesh
+        const groundMaterial = new THREE.MeshPhongMaterial({
+            color: new THREE.Color(worldData.themeColor).multiplyScalar(0.7),
+            side: THREE.DoubleSide,
+            shininess: 10,
+        });
+        
+        const terrainMesh = new THREE.Mesh(geometry, groundMaterial);
+        
+        // Rotate the plane to be the ground (from XY plane to XZ plane)
+        terrainMesh.rotation.x = -Math.PI / 2;
+        terrainMesh.position.y = 0; // The base level
+        terrainMesh.receiveShadow = true;
+
+        return terrainMesh;
+    }
+
+
+    /**
+     * Generates the 3D world using AI-structured data.
+     * @param {object} worldData - Data from the AI determining theme and structure.
+     */
+    function generateWorld(worldData) {
+        // 1. Clear existing world objects (obstacles, bullets, ground)
+        while(obstacles.length > 0) {
+            const obj = obstacles.pop();
+            scene.remove(obj);
+            if (obj.geometry) obj.geometry.dispose();
+            if (obj.material) obj.material.dispose();
+        }
+        while(bullets.length > 0) {
+            const bullet = bullets.pop();
+            scene.remove(bullet);
+            if (bullet.geometry) bullet.geometry.dispose();
+            if (bullet.material) bullet.material.dispose();
+            bullets.splice(bullets.indexOf(bullet), 1);
+        }
+
+        // --- Use worldData for Theme & Ground ---
+        const groundHex = worldData.themeColor;
+        const ambientHex = worldData.ambientLightColor;
+        const skyHex = worldData.skyboxColor; 
+        const fogDensity = worldData.fogDensity; 
+        const density = worldData.obstacleDensity;
+        const dominantShape = worldData.dominantShape.toLowerCase();
+
+        // Update Lighting, Background, and Fog
+        const ambientLight = scene.children.find(c => c instanceof THREE.AmbientLight);
+        if (ambientLight) {
+            ambientLight.color.setHex(ambientHex);
+            ambientLight.intensity = 5;
+        }
+        // Set background color using skyboxColor
+        scene.background = new THREE.Color(skyHex); 
+        
+        // Apply Fog using fogDensity and skyColor
+        scene.fog = new THREE.FogExp2(skyHex, fogDensity); 
+
+        // 2. Generate and add Terrain (now the first obstacle)
+        const terrain = generateTerrain(worldData);
+        scene.add(terrain);
+        obstacles.push(terrain);
+
+        // 3. Local PRNG for variations within the theme
+        const seed = simpleHash(JSON.stringify(worldData)); 
+        let currentSeed = seed;
+        const nextRandom = () => {
+            currentSeed = (currentSeed * 9301 + 49297) % 233280;
+            return currentSeed / 233280;
+        };
+
+        // 4. Obstacle Generation (using structured data)
+        for (let i = 0; i < density; i++) { // Use AI density
+            const sizeX = nextRandom() * 5 + 1;
+            const sizeY = nextRandom() * 10 + 2; // Reduced max height to 12
+            const sizeZ = nextRandom() * 5 + 1;
+
+            let geometry;
+            const shapeRoll = nextRandom();
+
+            // Shape decision weighted by dominantShape
+            if (dominantShape === 'box' || (dominantShape === 'mixed' && shapeRoll < 0.4)) {
+                geometry = new THREE.BoxGeometry(sizeX, sizeY, sizeZ);
+            } else if (dominantShape === 'cylinder' || (dominantShape === 'mixed' && shapeRoll < 0.7)) {
+                geometry = new THREE.CylinderGeometry(sizeX / 2, sizeX / 2, sizeY, 16);
+            } else { // 'sphere' or fallback
+                geometry = new THREE.SphereGeometry(sizeX / 2, 16, 16);
+            }
+
+            // Color variation is based on themeColor (ground color)
+            const baseColor = new THREE.Color(groundHex);
+            // Slight randomized color shift (20% up or down)
+            const obstacleColor = baseColor.clone().multiplyScalar(1 + (nextRandom() * 0.4 - 0.2)); 
+            
+            const material = new THREE.MeshPhongMaterial({
+                color: obstacleColor,
+                specular: 0x555555,
+                shininess: 30
+            });
+
+            const obstacle = new THREE.Mesh(geometry, material);
+
+            // Position (excluding the center spawn point for the player)
+            let posX, posZ;
+            do {
+                posX = (nextRandom() * WORLD_SIZE - WORLD_SIZE / 2);
+                posZ = (nextRandom() * WORLD_SIZE - WORLD_SIZE / 2);
+            } while (Math.abs(posX) < 5 && Math.abs(posZ) < 5); // Avoid spawning near player start
+
+            // Set Y position relative to the ground
+            const spawnPosition = new THREE.Vector3(posX, 0, posZ);
+            const terrainY = getGroundHeight(spawnPosition);
+
+            obstacle.position.set(posX, terrainY + sizeY / 2, posZ);
+            obstacle.rotation.y = nextRandom() * Math.PI * 2; // Random rotation for variety
+            obstacle.userData.originalColor = obstacleColor.getHex(); // Store for damage effect
+            obstacle.castShadow = true;
+            obstacle.receiveShadow = true;
+
+            scene.add(obstacle);
+            obstacles.push(obstacle);
+        }
+
+        // 5. NPC Generation
+        worldData.npcs.forEach(npcDefinition => {
+            // Cap count at 5 for performance
+            const count = Math.min(5, npcDefinition.count); 
+            // The AI provides the hex string, need to convert it
+            let npcColor = 0xffffff; 
+            try {
+                npcColor = parseInt(npcDefinition.color.replace('#', ''), 16);
+            } catch (e) {
+                console.error("Invalid NPC color from AI, using white.");
+            }
+
+            for (let j = 0; j < count; j++) {
+                // Using CylinderGeometry as a replacement for the unsupported THREE.CapsuleGeometry
+                const npcHeight = 3;
+                const npcRadius = 0.5;
+                // CylinderGeometry(radiusTop, radiusBottom, height, radialSegments)
+                const geometry = new THREE.CylinderGeometry(npcRadius, npcRadius, npcHeight, 16);
+                
+                const material = new THREE.MeshPhongMaterial({
+                    color: npcColor,
+                    emissive: npcColor,
+                    emissiveIntensity: 0.2, // Subtle glow
+                    shininess: 50
+                });
+
+                const npc = new THREE.Mesh(geometry, material);
+                npc.userData = { 
+                    type: 'NPC', 
+                    npcType: npcDefinition.type,
+                    originalColor: npcColor,
+                    health: 100 // Simple health for future interaction
+                };
+                
+                // Position (excluding the center spawn point for the player)
+                let posX, posZ;
+                do {
+                    posX = (nextRandom() * WORLD_SIZE - WORLD_SIZE / 2);
+                    posZ = (nextRandom() * WORLD_SIZE - WORLD_SIZE / 2);
+                } while (Math.abs(posX) < 10 && Math.abs(posZ) < 10); // Avoid spawning near player start
+
+                // Set Y position relative to the ground
+                const spawnPosition = new THREE.Vector3(posX, 0, posZ);
+                const terrainY = getGroundHeight(spawnPosition);
+
+                // NPC position: ground height + half cylinder height (le cylindre est centré sur son axe Y)
+                npc.position.set(posX, terrainY + npcHeight / 2, posZ);
+                npc.castShadow = true;
+                npc.receiveShadow = true;
+                
+                scene.add(npc);
+                obstacles.push(npc); // Add to obstacles list for raycasting and cleanup/collision checks
+            }
+        });
+
+
+        // Reset player to a safe position and reset rotations
+        const initialGroundHeight = getGroundHeight(new THREE.Vector3(0, 0, 0));
+        yawObject.position.set(0, initialGroundHeight + 2, 0);
+        yawObject.rotation.set(0, 0, 0);
+        pitchObject.rotation.set(0, 0, 0);
+
+        // Reset game state
+        player.health = player.maxHealth;
+        player.ammo = player.maxAmmo;
+        updateUI();
+
+        console.log(`Nouveau monde généré par l'IA.`);
+        console.log("Données du monde:", worldData);
+        // Log the new parameters for user confirmation
+        console.log(`Paramètres atmosphériques: Ciel: #${worldData.skyboxColor.toString(16)}, Brouillard: ${worldData.fogDensity}, Danger: ${worldData.hazardType}`);
+    }
+
+    function animate() {
+        requestAnimationFrame(animate);
+
+        const delta = clock.getDelta();
+
+        // Update movement
+        updatePlayerMovement(delta);
+
+        // Update bullets
+        updateBullets(delta);
+
+        renderer.render(scene, camera);
+    }
+
+    // Initialize the game when the window loads
+    window.onload = function () {
+        initGame();
+    }
+
+</script>
+</body>
+</html>
